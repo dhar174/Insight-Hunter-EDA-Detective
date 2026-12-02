@@ -81,7 +81,7 @@ JOIN_QUEST_BASE_URL=http://127.0.0.1:8080 npm run test:e2e
 
 ### One-time Google Cloud setup
 
-Set your project values locally:
+Choose a Google Cloud project with billing enabled and set its values locally.
 
 ```bash
 export PROJECT_ID="YOUR_PROJECT_ID"
@@ -92,6 +92,9 @@ export SERVICE_NAME="join-quest"
 export SERVICE_ACCOUNT_NAME="github-cloud-run-deployer"
 export GITHUB_ORG="dhar174"
 export GITHUB_REPO="Insight-Hunter-EDA-Detective"
+export GITHUB_OWNER_ID="5241499"
+export GITHUB_REPO_ID="1186651870"
+export GITHUB_DEPLOY_WORKFLOW_REF="${GITHUB_ORG}/${GITHUB_REPO}/.github/workflows/deploy-cloud-run.yml@refs/heads/main"
 ```
 
 Enable the required APIs in your target project:
@@ -100,7 +103,11 @@ Enable the required APIs in your target project:
 gcloud services enable \
   run.googleapis.com \
   artifactregistry.googleapis.com \
-  iamcredentials.googleapis.com
+  iam.googleapis.com \
+  cloudresourcemanager.googleapis.com \
+  iamcredentials.googleapis.com \
+  sts.googleapis.com \
+  --project="${PROJECT_ID}"
 ```
 
 Create an Artifact Registry Docker repository if you do not already have one:
@@ -108,20 +115,24 @@ Create an Artifact Registry Docker repository if you do not already have one:
 ```bash
 gcloud artifacts repositories create "${REPOSITORY_NAME}" \
   --repository-format=docker \
-  --location="${REGION}"
+  --location="${REGION}" \
+  --project="${PROJECT_ID}"
 ```
 
 Create a deploy service account:
 
 ```bash
 gcloud iam service-accounts create "${SERVICE_ACCOUNT_NAME}" \
-  --display-name="GitHub Cloud Run Deployer"
+  --display-name="GitHub Cloud Run Deployer" \
+  --project="${PROJECT_ID}"
 ```
 
-Grant the minimum roles used by this workflow:
+Grant the deployer access to the image repository, Cloud Run, and the Cloud Run runtime service account. The command below uses the Compute Engine default service account. Confirm it exists in the target project. If you use a dedicated runtime identity, grant the role on that account and pass it with `--service-account` in the deploy step.
 
 ```bash
-gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+gcloud artifacts repositories add-iam-policy-binding "${REPOSITORY_NAME}" \
+  --location="${REGION}" \
+  --project="${PROJECT_ID}" \
   --member="serviceAccount:${SERVICE_ACCOUNT_NAME}@${PROJECT_ID}.iam.gserviceaccount.com" \
   --role="roles/artifactregistry.writer"
 
@@ -131,11 +142,12 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
 
 gcloud iam service-accounts add-iam-policy-binding \
   "${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --project="${PROJECT_ID}" \
   --member="serviceAccount:${SERVICE_ACCOUNT_NAME}@${PROJECT_ID}.iam.gserviceaccount.com" \
   --role="roles/iam.serviceAccountUser"
 ```
 
-Create a GitHub Actions Workload Identity Pool and Provider:
+Create a GitHub Actions Workload Identity pool and provider. The provider uses immutable repository and owner IDs and accepts tokens from the deployment workflow on `main`.
 
 ```bash
 gcloud iam workload-identity-pools create "github" \
@@ -148,22 +160,24 @@ export WORKLOAD_IDENTITY_POOL_ID="$(gcloud iam workload-identity-pools describe 
   --location="global" \
   --format="value(name)")"
 
-gcloud iam workload-identity-pools providers create-oidc "${GITHUB_REPO}" \
+export WORKLOAD_IDENTITY_PROVIDER_ID="github-actions"
+
+gcloud iam workload-identity-pools providers create-oidc "${WORKLOAD_IDENTITY_PROVIDER_ID}" \
   --project="${PROJECT_ID}" \
   --location="global" \
   --workload-identity-pool="github" \
-  --display-name="GitHub Actions Provider for ${GITHUB_REPO}" \
-  --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.repository_owner=assertion.repository_owner" \
-  --attribute-condition="assertion.repository_owner == '${GITHUB_ORG}'" \
+  --display-name="Join Quest GitHub Actions" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id" \
+  --attribute-condition="assertion.repository_owner_id == '${GITHUB_OWNER_ID}' && assertion.repository_id == '${GITHUB_REPO_ID}' && assertion.workflow_ref == '${GITHUB_DEPLOY_WORKFLOW_REF}'" \
   --issuer-uri="https://token.actions.githubusercontent.com"
 
 gcloud iam service-accounts add-iam-policy-binding \
   "${SERVICE_ACCOUNT_NAME}@${PROJECT_ID}.iam.gserviceaccount.com" \
   --project="${PROJECT_ID}" \
   --role="roles/iam.workloadIdentityUser" \
-  --member="principalSet://iam.googleapis.com/${WORKLOAD_IDENTITY_POOL_ID}/attribute.repository/${GITHUB_ORG}/${GITHUB_REPO}"
+  --member="principalSet://iam.googleapis.com/${WORKLOAD_IDENTITY_POOL_ID}/attribute.repository_id/${GITHUB_REPO_ID}"
 
-export WORKLOAD_IDENTITY_PROVIDER="$(gcloud iam workload-identity-pools providers describe "${GITHUB_REPO}" \
+export WORKLOAD_IDENTITY_PROVIDER="$(gcloud iam workload-identity-pools providers describe "${WORKLOAD_IDENTITY_PROVIDER_ID}" \
   --project="${PROJECT_ID}" \
   --location="global" \
   --workload-identity-pool="github" \
@@ -172,16 +186,15 @@ export WORKLOAD_IDENTITY_PROVIDER="$(gcloud iam workload-identity-pools provider
 
 ### GitHub repository settings
 
-Add these repository variables in GitHub:
+Set the required repository variable `GCP_PROJECT_ID` to the project ID. Set these optional variables only to override the defaults:
 
-- `GCP_PROJECT_ID`
-- `GCP_REGION` with value `us-central1` unless you want another region
-- `GCP_ARTIFACT_REPOSITORY` with value `join-quest` unless you created another repo
-- `CLOUD_RUN_SERVICE` with value `join-quest`
+- `GCP_REGION` defaults to `us-central1`
+- `GCP_ARTIFACT_REPOSITORY` defaults to `join-quest`
+- `CLOUD_RUN_SERVICE` defaults to `join-quest`
 
 Add these as either repository variables or repository secrets:
 
-- `GCP_WORKLOAD_IDENTITY_PROVIDER` with the `WORKLOAD_IDENTITY_PROVIDER` value printed above
+- `GCP_WORKLOAD_IDENTITY_PROVIDER` with the full `WORKLOAD_IDENTITY_PROVIDER` resource name from the setup step
 - `GCP_SERVICE_ACCOUNT` with the value `${SERVICE_ACCOUNT_NAME}@${PROJECT_ID}.iam.gserviceaccount.com`
 
 The workflow uses keyless auth through OIDC and does not need a JSON service-account key.
