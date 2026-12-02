@@ -63,7 +63,22 @@ async function main() {
     await page.getByText(/Boot the Warehouse Feed/i).waitFor({ timeout: 15000 })
     await page.getByText(/^ready$/).waitFor({ timeout: 60000 })
     await page.getByRole('button', { name: /Run Python/i }).click()
-    await page.getByText('3 row(s) in the captured output', { exact: true }).waitFor({ timeout: 15000 })
+    const result = page.locator('.result-meta')
+    const pythonError = page.locator('.error-box pre')
+    try {
+      await result.or(pythonError).first().waitFor({ timeout: 15000 })
+    } catch (cause) {
+      const [status = 'unavailable'] = await page.locator('.runtime-badge').allTextContents()
+      throw new Error(`SQL smoke test produced no result or Python error (runtime: ${status}).`, { cause })
+    }
+
+    if (await pythonError.isVisible()) {
+      throw new Error(`SQL smoke test failed: ${await pythonError.textContent()}`)
+    }
+
+    if (!(await result.getByText('3 row(s) in the captured output', { exact: true }).isVisible())) {
+      throw new Error(`SQL smoke test expected 3 rows, received: ${await result.innerText()}`)
+    }
     await page.getByRole('radio', { name: 'conn' }).check()
     await page.getByRole('radio', { name: 'pd.read_sql(...)' }).check()
     await page
