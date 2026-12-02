@@ -3,7 +3,8 @@ import process from 'node:process'
 import { chromium } from 'playwright'
 
 const PORT = '4175'
-const BASE_URL = `http://127.0.0.1:${PORT}`
+const externalBaseUrl = process.env.JOIN_QUEST_BASE_URL
+const BASE_URL = externalBaseUrl || `http://127.0.0.1:${PORT}`
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -46,7 +47,9 @@ function startPreviewServer() {
 }
 
 async function main() {
-  const server = (await isServerReachable(BASE_URL)) ? null : startPreviewServer()
+  const useExistingServer = externalBaseUrl || (await isServerReachable(BASE_URL))
+  const server = useExistingServer ? null : startPreviewServer()
+  let browser
 
   server?.stdout.on('data', (chunk) => process.stdout.write(chunk))
   server?.stderr.on('data', (chunk) => process.stderr.write(chunk))
@@ -54,9 +57,9 @@ async function main() {
   try {
     await waitForServer(BASE_URL)
 
-    const browser = await chromium.launch()
+    browser = await chromium.launch()
     const page = await browser.newPage()
-    await page.goto(`${BASE_URL}/missions/sql-load-warehouse`)
+    await page.goto(new URL('/missions/sql-load-warehouse', BASE_URL).href)
     await page.getByText(/Boot the Warehouse Feed/i).waitFor({ timeout: 15000 })
     await page.getByText(/^ready$/).waitFor({ timeout: 60000 })
     await page.getByRole('button', { name: /Run Python/i }).click()
@@ -74,11 +77,14 @@ async function main() {
       .fill('We query SQL tables into pandas DataFrames so we can merge and summarize them in Python.')
     await page.getByRole('button', { name: /Grade mission/i }).click()
     await page.getByText(/Total score/i).waitFor({ timeout: 60000 })
-    await page.goto(`${BASE_URL}/progress`)
-    await page.getByText(/Mission summary/i).waitFor({ timeout: 15000 })
-    await browser.close()
+    await page.goto(new URL('/progress', BASE_URL).href)
+    await page.getByRole('heading', { name: 'Mission summary' }).waitFor({ timeout: 15000 })
+    await page.locator('.hero-stat').filter({ hasText: 'Completed' })
+      .getByText('1', { exact: true }).waitFor({ timeout: 15000 })
+    console.log('Chromium smoke passed: onboarding ran, graded, and saved a completed mission.')
   } finally {
     server?.kill()
+    await browser?.close()
   }
 }
 
