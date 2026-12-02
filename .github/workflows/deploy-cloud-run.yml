@@ -1,0 +1,184 @@
+name: Deploy to Cloud Run
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'cloud-run-production' || format('cloud-run-verify-{0}', github.ref) }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # The locked Playwright version supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm run test:run
+
+      - name: Build the Linux AMD64 image
+        run: docker build --platform linux/amd64 --tag join-quest:verified .
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Smoke-test the image
+        env:
+          JOIN_QUEST_BASE_URL: http://127.0.0.1:4175
+        run: |
+          docker run --rm --detach --name join-quest-verify --publish 127.0.0.1:4175:8080 join-quest:verified
+          trap 'docker stop join-quest-verify' EXIT
+          npm run test:e2e
+
+      - name: Save the verified image
+        if: github.ref == 'refs/heads/main'
+        run: docker save --output "$RUNNER_TEMP/join-quest-image.tar" join-quest:verified
+
+      - name: Upload the verified image
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: join-quest-image
+          path: ${{ runner.temp }}/join-quest-image.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve deployment configuration
+        id: config
+        env:
+          INPUT_GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          INPUT_GCP_REGION: ${{ vars.GCP_REGION }}
+          INPUT_GCP_ARTIFACT_REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY }}
+          INPUT_CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+          INPUT_GCP_WORKLOAD_IDENTITY_PROVIDER_VAR: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          INPUT_GCP_WORKLOAD_IDENTITY_PROVIDER_SECRET: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          INPUT_GCP_SERVICE_ACCOUNT_VAR: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          INPUT_GCP_SERVICE_ACCOUNT_SECRET: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+
+          PROJECT_ID="${INPUT_GCP_PROJECT_ID}"
+          REGION="${INPUT_GCP_REGION:-us-central1}"
+          REPOSITORY="${INPUT_GCP_ARTIFACT_REPOSITORY:-join-quest}"
+          SERVICE="${INPUT_CLOUD_RUN_SERVICE:-join-quest}"
+
+          if [ -n "${INPUT_GCP_WORKLOAD_IDENTITY_PROVIDER_VAR}" ]; then
+            WORKLOAD_IDENTITY_PROVIDER="${INPUT_GCP_WORKLOAD_IDENTITY_PROVIDER_VAR}"
+          else
+            WORKLOAD_IDENTITY_PROVIDER="${INPUT_GCP_WORKLOAD_IDENTITY_PROVIDER_SECRET}"
+          fi
+
+          if [ -n "${INPUT_GCP_SERVICE_ACCOUNT_VAR}" ]; then
+            SERVICE_ACCOUNT="${INPUT_GCP_SERVICE_ACCOUNT_VAR}"
+          else
+            SERVICE_ACCOUNT="${INPUT_GCP_SERVICE_ACCOUNT_SECRET}"
+          fi
+
+          if [ -z "${PROJECT_ID}" ]; then
+            echo "::error::Missing GCP_PROJECT_ID repository variable."
+            exit 1
+          fi
+
+          if [ -z "${WORKLOAD_IDENTITY_PROVIDER}" ]; then
+            echo "::error::Missing GCP_WORKLOAD_IDENTITY_PROVIDER repository variable or secret."
+            exit 1
+          fi
+
+          if [ -z "${SERVICE_ACCOUNT}" ]; then
+            echo "::error::Missing GCP_SERVICE_ACCOUNT repository variable or secret."
+            exit 1
+          fi
+
+          IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
+
+          {
+            echo "gcp_project_id=${PROJECT_ID}"
+            echo "gcp_region=${REGION}"
+            echo "cloud_run_service=${SERVICE}"
+            echo "gcp_workload_identity_provider=${WORKLOAD_IDENTITY_PROVIDER}"
+            echo "gcp_service_account=${SERVICE_ACCOUNT}"
+            echo "image_uri=${IMAGE_URI}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download the verified image
+        uses: actions/download-artifact@v8
+        with:
+          name: join-quest-image
+          path: ${{ runner.temp }}
+
+      - name: Load and tag the verified image
+        env:
+          IMAGE_URI: ${{ steps.config.outputs.image_uri }}
+        run: |
+          docker load --input "$RUNNER_TEMP/join-quest-image.tar"
+          docker tag join-quest:verified "$IMAGE_URI"
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ steps.config.outputs.gcp_project_id }}
+          workload_identity_provider: ${{ steps.config.outputs.gcp_workload_identity_provider }}
+          service_account: ${{ steps.config.outputs.gcp_service_account }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ steps.config.outputs.gcp_project_id }}
+          version: '>= 363.0.0'
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ steps.config.outputs.gcp_region }}-docker.pkg.dev --quiet
+
+      - name: Push container image
+        run: docker push "${{ steps.config.outputs.image_uri }}"
+
+      - name: Deploy to Cloud Run
+        run: >
+          gcloud run deploy "${{ steps.config.outputs.cloud_run_service }}"
+          --image "${{ steps.config.outputs.image_uri }}"
+          --region "${{ steps.config.outputs.gcp_region }}"
+          --project "${{ steps.config.outputs.gcp_project_id }}"
+          --ingress all
+          --no-invoker-iam-check
+          --port 8080
+
+      - name: Show deployed service URL
+        run: >
+          gcloud run services describe "${{ steps.config.outputs.cloud_run_service }}"
+          --project "${{ steps.config.outputs.gcp_project_id }}"
+          --region "${{ steps.config.outputs.gcp_region }}"
+          --format='value(status.url)'

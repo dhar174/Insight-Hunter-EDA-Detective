@@ -122,7 +122,7 @@ async function ensurePyodide() {
     pyodide = await loadPyodide({
       indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.29.3/full/',
     })
-    await pyodide.loadPackage(['pandas'])
+    await pyodide.loadPackage(['pandas', 'sqlite3'])
   }
 
   return pyodide
