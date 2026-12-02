@@ -67,11 +67,17 @@ Join Quest is a static Vite SPA, so production deploys use `nginx` to serve the 
 ### Local container check
 
 ```bash
-docker build -t join-quest .
-docker run --rm -p 8080:8080 join-quest
+docker build --platform linux/amd64 -t join-quest .
+docker run --rm -p 127.0.0.1:8080:8080 join-quest
 ```
 
-Open `http://localhost:8080` and also test a deep link such as `http://localhost:8080/missions/sql-load-warehouse`.
+In another terminal, run the browser smoke test against the container:
+
+```bash
+npm ci
+npx playwright install chromium
+JOIN_QUEST_BASE_URL=http://127.0.0.1:8080 npm run test:e2e
+```
 
 ### One-time Google Cloud setup
 
@@ -182,15 +188,9 @@ The workflow uses keyless auth through OIDC and does not need a JSON service-acc
 
 ### GitHub Actions deploy flow
 
-The workflow in `.github/workflows/deploy-cloud-run.yml` runs on pushes to `main` and on manual dispatch. It will:
+Pull requests run lint, unit tests, and a Chromium smoke test against the Linux AMD64 image. On pushes to `main` or manual runs from `main`, the deploy job pushes that verified image to Artifact Registry and deploys it to Cloud Run after the checks pass.
 
-1. install dependencies
-2. run lint, unit tests, and a production build
-3. authenticate to Google Cloud with OIDC
-4. build and push a container image to Artifact Registry
-5. deploy the image to Cloud Run
-
-The deployed service is public and listens on port `8080`.
+The service listens on port `8080` and allows public traffic. Before the first deploy, confirm the target project allows public ingress and permits disabling the Cloud Run Invoker IAM check.
 
 ### Rollback
 
