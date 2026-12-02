@@ -63,6 +63,7 @@ async function main() {
     await page.getByText(/Boot the Warehouse Feed/i).waitFor({ timeout: 15000 })
     await page.getByText(/^ready$/).waitFor({ timeout: 60000 })
     await page.getByRole('button', { name: /Run Python/i }).click()
+    await page.getByText('3 row(s) in the captured output', { exact: true }).waitFor({ timeout: 15000 })
     await page.getByRole('radio', { name: 'conn' }).check()
     await page.getByRole('radio', { name: 'pd.read_sql(...)' }).check()
     await page
@@ -76,7 +77,7 @@ async function main() {
       )
       .fill('We query SQL tables into pandas DataFrames so we can merge and summarize them in Python.')
     await page.getByRole('button', { name: /Grade mission/i }).click()
-    await page.getByText(/Total score/i).waitFor({ timeout: 60000 })
+    await page.getByText('Output matches the hidden answer key.', { exact: true }).waitFor({ timeout: 15000 })
     await page.goto(new URL('/progress', BASE_URL).href)
     await page.getByRole('heading', { name: 'Mission summary' }).waitFor({ timeout: 15000 })
     await page.locator('.hero-stat').filter({ hasText: 'Completed' })
