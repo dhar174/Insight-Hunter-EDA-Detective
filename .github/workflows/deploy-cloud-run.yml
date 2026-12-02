@@ -62,6 +62,7 @@ jobs:
           name: join-quest-image
           path: ${{ runner.temp }}/join-quest-image.tar
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   deploy:
@@ -123,12 +124,14 @@ jobs:
 
           IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
 
-          echo "gcp_project_id=${PROJECT_ID}" >> "${GITHUB_OUTPUT}"
-          echo "gcp_region=${REGION}" >> "${GITHUB_OUTPUT}"
-          echo "cloud_run_service=${SERVICE}" >> "${GITHUB_OUTPUT}"
-          echo "gcp_workload_identity_provider=${WORKLOAD_IDENTITY_PROVIDER}" >> "${GITHUB_OUTPUT}"
-          echo "gcp_service_account=${SERVICE_ACCOUNT}" >> "${GITHUB_OUTPUT}"
-          echo "image_uri=${IMAGE_URI}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "gcp_project_id=${PROJECT_ID}"
+            echo "gcp_region=${REGION}"
+            echo "cloud_run_service=${SERVICE}"
+            echo "gcp_workload_identity_provider=${WORKLOAD_IDENTITY_PROVIDER}"
+            echo "gcp_service_account=${SERVICE_ACCOUNT}"
+            echo "image_uri=${IMAGE_URI}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Download the verified image
         uses: actions/download-artifact@v8
